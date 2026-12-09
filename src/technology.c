@@ -194,9 +194,34 @@ static void update_service_separator(GtkListBoxRow *row, GtkListBoxRow *before,
 	}
 }
 
+struct peer_row {
+	GtkWidget *row;
+	GtkWidget *name;
+	GtkWidget *state;
+	GtkWidget *settings;
+	gchar *path;
+	gchar *state_name;
+	gchar *local_ip;
+	gchar *remote_ip;
+};
+
+static gboolean peer_is_connected(const gchar *state)
+{
+	return state && (!strcmp(state, "ready") ||
+	                 !strcmp(state, "association") ||
+	                 !strcmp(state, "configuration") ||
+	                 !strcmp(state, "disconnect"));
+}
+
+static void peer_toggle_connection(struct technology *tech);
+
 static void connect_button_cb(GtkButton *widget, gpointer user_data)
 {
 	struct technology *tech = user_data;
+	if(tech->settings->selected_peer) {
+		peer_toggle_connection(tech);
+		return;
+	}
 	if(tech->settings->selected)
 		service_toggle_connection(tech->settings->selected);
 }
@@ -231,6 +256,18 @@ static void update_connect_button(struct technology *tech)
 
 	item = tech->settings;
 
+	if(item->selected_peer) {
+		gtk_widget_set_sensitive(item->connect_button, TRUE);
+		gtk_widget_set_can_focus(item->connect_button, TRUE);
+		if(peer_is_connected(item->selected_peer->state_name))
+			button_state = _("Dis_connect");
+		else
+			button_state = _("_Connect");
+		gtk_button_set_label(GTK_BUTTON(item->connect_button),
+		                     button_state);
+		return;
+	}
+
 	if(!item->selected) {
 		if(!shutting_down)
 			gtk_widget_set_sensitive(item->connect_button, FALSE);
@@ -258,9 +295,14 @@ static void service_selected(GtkListBox *box, GtkListBoxRow *row,
 {
 	struct technology *tech = user_data;
 	struct service *serv = NULL;
-	if(row)
+	struct peer_row *peer = NULL;
+
+	if(row) {
 		serv = g_object_get_data(G_OBJECT(row), "service");
+		peer = g_object_get_data(G_OBJECT(row), "peer");
+	}
 	tech->settings->selected = serv;
+	tech->settings->selected_peer = peer;
 	update_connect_button(tech);
 }
 
@@ -268,6 +310,259 @@ void service_evented(GtkWidget *widget, GdkEvent *event, gpointer user_data)
 {
 	if(event->type == GDK_2BUTTON_PRESS)
 		connect_button_cb(NULL, user_data);
+}
+
+static const gchar *peer_state_text(const gchar *state)
+{
+	if(!state)
+		return "";
+	if(!strcmp(state, "idle"))
+		return _("Idle");
+	if(!strcmp(state, "failure"))
+		return _("Failure");
+	if(!strcmp(state, "association"))
+		return _("Association");
+	if(!strcmp(state, "configuration"))
+		return _("Configuration");
+	if(!strcmp(state, "ready"))
+		return _("Connected");
+	if(!strcmp(state, "disconnect"))
+		return _("Disconnected");
+	return state;
+}
+
+static void peer_update_labels(struct peer_row *peer)
+{
+	const gchar *state_text = peer_state_text(peer->state_name);
+	gchar *text;
+
+	if(peer->state_name && !strcmp(peer->state_name, "ready") &&
+	   peer->remote_ip)
+		text = g_strdup_printf("%s · %s", state_text, peer->remote_ip);
+	else
+		text = g_strdup(state_text);
+	gtk_label_set_text(GTK_LABEL(peer->state), text);
+	g_free(text);
+
+	gtk_widget_set_visible(peer->settings,
+	                       peer->state_name &&
+	                       !strcmp(peer->state_name, "ready"));
+}
+
+static void peer_settings_cb(GtkButton *button, gpointer user_data)
+{
+	struct peer_row *peer = user_data;
+
+	dialog_show_peer_info(gtk_label_get_text(GTK_LABEL(peer->name)),
+	                      peer_state_text(peer->state_name),
+	                      peer->local_ip, peer->remote_ip);
+	(void)button;
+}
+
+static void peer_row_update(struct peer_row *peer, GVariant *properties)
+{
+	GVariantDict *dict;
+	const gchar *name = NULL, *state = NULL;
+	GVariant *ipv4_v;
+
+	if(!properties)
+		return;
+
+	dict = g_variant_dict_new(properties);
+
+	if(g_variant_dict_lookup(dict, "Name", "&s", &name))
+		gtk_label_set_text(GTK_LABEL(peer->name), name);
+
+	if(g_variant_dict_lookup(dict, "State", "&s", &state)) {
+		g_free(peer->state_name);
+		peer->state_name = g_strdup(state);
+	}
+
+	ipv4_v = g_variant_dict_lookup_value(dict, "IPv4",
+	                                     G_VARIANT_TYPE_VARDICT);
+	if(ipv4_v) {
+		GVariantDict *ipv4 = g_variant_dict_new(ipv4_v);
+		const gchar *local = NULL, *remote = NULL;
+
+		g_free(peer->local_ip);
+		peer->local_ip = NULL;
+		g_free(peer->remote_ip);
+		peer->remote_ip = NULL;
+
+		if(g_variant_dict_lookup(ipv4, "Local", "&s", &local))
+			peer->local_ip = g_strdup(local);
+		if(g_variant_dict_lookup(ipv4, "Remote", "&s", &remote))
+			peer->remote_ip = g_strdup(remote);
+
+		g_variant_dict_unref(ipv4);
+		g_variant_unref(ipv4_v);
+	}
+
+	peer_update_labels(peer);
+
+	g_variant_dict_unref(dict);
+}
+
+static struct peer_row *peer_row_new(struct technology *tech, const gchar *path,
+                                     GVariant *properties)
+{
+	struct peer_row *peer = g_malloc0(sizeof(*peer));
+	GtkWidget *box, *icon;
+	GtkStyleContext *context;
+
+	box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+	icon = gtk_image_new_from_icon_name("network-transmit-symbolic",
+	                                    GTK_ICON_SIZE_MENU);
+	peer->name = gtk_label_new(path);
+	peer->state = gtk_label_new(NULL);
+	peer->settings = gtk_button_new_from_icon_name(
+		"preferences-system-symbolic", GTK_ICON_SIZE_MENU);
+	peer->path = g_strdup(path);
+	peer->row = gtk_list_box_row_new();
+
+	gtk_widget_set_hexpand(peer->name, TRUE);
+	gtk_widget_set_halign(peer->name, GTK_ALIGN_START);
+	gtk_widget_set_halign(peer->state, GTK_ALIGN_END);
+	gtk_button_set_relief(GTK_BUTTON(peer->settings), GTK_RELIEF_NONE);
+	gtk_widget_set_valign(peer->settings, GTK_ALIGN_CENTER);
+	gtk_widget_set_tooltip_text(peer->settings, _("P2P network settings"));
+	gtk_widget_set_no_show_all(peer->settings, TRUE);
+	style_add_context(peer->state);
+	context = gtk_widget_get_style_context(peer->state);
+	gtk_style_context_add_class(context, "dim-label");
+
+	gtk_box_pack_start(GTK_BOX(box), icon, FALSE, FALSE, 0);
+	gtk_box_pack_start(GTK_BOX(box), peer->name, TRUE, TRUE, 0);
+	gtk_box_pack_start(GTK_BOX(box), peer->state, FALSE, FALSE, 0);
+	gtk_box_pack_start(GTK_BOX(box), peer->settings, FALSE, FALSE, 0);
+
+	gtk_container_add(GTK_CONTAINER(peer->row), box);
+	style_set_margin(peer->row, MARGIN_SMALL);
+	style_set_margin_start(box, MARGIN_MEDIUM);
+	style_set_margin_end(box, MARGIN_MEDIUM);
+
+	g_object_set_data(G_OBJECT(peer->row), "peer", peer);
+	g_signal_connect(peer->settings, "clicked",
+	                 G_CALLBACK(peer_settings_cb), peer);
+
+	peer_row_update(peer, properties);
+
+	gtk_widget_show_all(peer->row);
+	gtk_list_box_insert(GTK_LIST_BOX(tech->settings->services),
+	                    peer->row, -1);
+	g_hash_table_insert(tech->settings->peers, g_strdup(path), peer);
+
+	return peer;
+}
+
+static void peer_row_free(gpointer data)
+{
+	struct peer_row *peer = data;
+
+	g_free(peer->path);
+	g_free(peer->state_name);
+	g_free(peer->local_ip);
+	g_free(peer->remote_ip);
+	g_free(peer);
+}
+
+static void peer_call_done(GObject *source, GAsyncResult *res,
+                           gpointer user_data)
+{
+	GError *error = NULL;
+	GVariant *reply;
+
+	reply = g_dbus_connection_call_finish(G_DBUS_CONNECTION(source), res,
+	                                      &error);
+	if(!reply) {
+		g_debug("Peer D-Bus call failed: %s", error->message);
+		g_error_free(error);
+		return;
+	}
+
+	g_variant_unref(reply);
+	(void)user_data;
+}
+
+static void peer_toggle_connection(struct technology *tech)
+{
+	struct peer_row *peer = tech->settings->selected_peer;
+	GDBusConnection *connection;
+	const gchar *method;
+
+	if(!peer || !tech->settings->proxy)
+		return;
+
+	connection = g_dbus_proxy_get_connection(tech->settings->proxy);
+	method = peer_is_connected(peer->state_name) ? "Disconnect" : "Connect";
+
+	g_dbus_connection_call(connection, "net.connman", peer->path,
+	                       "net.connman.Peer", method, NULL, NULL,
+	                       G_DBUS_CALL_FLAGS_NONE, 120000, NULL,
+	                       peer_call_done, NULL);
+}
+
+void technology_p2p_peer_update(struct technology *tech, const gchar *path,
+                                GVariant *properties)
+{
+	struct peer_row *peer;
+
+	if(!tech || tech->type != CONNECTION_TYPE_P2P)
+		return;
+
+	peer = g_hash_table_lookup(tech->settings->peers, path);
+	if(peer) {
+		peer_row_update(peer, properties);
+		if(tech->settings->selected_peer == peer)
+			update_connect_button(tech);
+	} else
+		peer_row_new(tech, path, properties);
+}
+
+void technology_p2p_peer_remove(struct technology *tech, const gchar *path)
+{
+	struct peer_row *peer;
+
+	if(!tech || tech->type != CONNECTION_TYPE_P2P)
+		return;
+
+	peer = g_hash_table_lookup(tech->settings->peers, path);
+	if(!peer)
+		return;
+
+	if(tech->settings->selected_peer == peer) {
+		tech->settings->selected_peer = NULL;
+		update_connect_button(tech);
+	}
+
+	gtk_widget_destroy(peer->row);
+	g_hash_table_remove(tech->settings->peers, path);
+}
+
+void technology_p2p_peer_property_changed(struct technology *tech,
+                                          const gchar *path,
+                                          const gchar *name,
+                                          GVariant *value)
+{
+	struct peer_row *peer;
+	GVariantBuilder builder;
+	GVariant *properties;
+
+	if(!tech || tech->type != CONNECTION_TYPE_P2P)
+		return;
+
+	peer = g_hash_table_lookup(tech->settings->peers, path);
+	if(!peer)
+		return;
+
+	g_variant_builder_init(&builder, G_VARIANT_TYPE_VARDICT);
+	g_variant_builder_add(&builder, "{sv}", name, value);
+	properties = g_variant_builder_end(&builder);
+	peer_row_update(peer, properties);
+	g_variant_unref(properties);
+
+	if(tech->settings->selected_peer == peer)
+		update_connect_button(tech);
 }
 
 struct technology_settings *technology_create_settings(struct technology *tech,
@@ -283,7 +578,10 @@ struct technology_settings *technology_create_settings(struct technology *tech,
 	item->technology = tech;
 	item->properties = g_hash_table_new_full(g_str_hash, g_str_equal,
 	                   g_free, (GDestroyNotify)g_variant_unref);
+	item->peers = g_hash_table_new_full(g_str_hash, g_str_equal, g_free,
+	                                    peer_row_free);
 	item->selected = NULL;
+	item->selected_peer = NULL;
 
 	iter = g_variant_iter_new(properties);
 	while(g_variant_iter_loop(iter, "{sv}", &key, &value)) {
@@ -421,6 +719,7 @@ void free_technology_settings(struct technology_settings *item)
 
 	g_object_unref(item->proxy);
 	g_hash_table_unref(item->properties);
+	g_hash_table_destroy(item->peers);
 
 	g_free(item);
 }
@@ -473,6 +772,8 @@ void technology_free(struct technology *item)
 	g_free(item->path);
 	if(item->type == CONNECTION_TYPE_WIRELESS)
 		technology_wireless_free(item);
+	else if(item->type == CONNECTION_TYPE_P2P)
+		technology_p2p_free(item);
 	g_free(item);
 }
 
@@ -563,6 +864,8 @@ struct technology *technology_create(GDBusProxy *proxy, const gchar *path,
 	set_icons(item);
 	if(type == CONNECTION_TYPE_WIRELESS)
 		technology_wireless_init(item, properties, proxy);
+	else if(type == CONNECTION_TYPE_P2P)
+		technology_p2p_init(item, properties, proxy);
 
 	/* XXX: hack to fix window width with variable text length */
 	gtk_button_set_label(GTK_BUTTON(item->settings->connect_button),

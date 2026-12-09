@@ -50,6 +50,10 @@ struct token_element *token_new_checkbox(const gchar *name, gboolean state);
 void free_token_element(struct token_element *elem);
 
 gboolean dialog_ask_tokens(const gchar *title, GPtrArray *elements);
+gboolean dialog_ask_peer_authorization(const gchar *peer_name, gboolean wps,
+                                       gchar **wps_pin);
+void dialog_show_peer_info(const gchar *name, const gchar *state,
+                           const gchar *local, const gchar *remote);
 
 void show_error(const gchar *text, const gchar *message);
 

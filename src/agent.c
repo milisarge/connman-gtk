@@ -194,13 +194,108 @@ static void request_input_async(struct agent *agent,
 	g_thread_new("request_input", (GThreadFunc)request_input, params);
 }
 
+struct peer_auth_params {
+	GDBusMethodInvocation *invocation;
+	gchar *path;
+	gboolean wps;
+};
+
+static gchar *peer_name(const gchar *path)
+{
+	GError *error = NULL;
+	GVariant *reply, *properties;
+	GVariantDict *dict;
+	const gchar *name = NULL;
+	gchar *result = NULL;
+
+	if(!conn)
+		return NULL;
+
+	reply = g_dbus_connection_call_sync(conn, "net.connman", path,
+					    "net.connman.Peer",
+					    "GetProperties", NULL,
+					    G_VARIANT_TYPE("(a{sv})"),
+					    G_DBUS_CALL_FLAGS_NONE, 5000,
+					    NULL, &error);
+	if(!reply) {
+		if(error) {
+			g_debug("Failed to get peer properties for %s: %s",
+				path, error->message);
+			g_error_free(error);
+		}
+		return NULL;
+	}
+
+	g_variant_get(reply, "(@a{sv})", &properties);
+	dict = g_variant_dict_new(properties);
+	if(g_variant_dict_lookup(dict, "Name", "&s", &name))
+		result = g_strdup(name);
+	g_variant_dict_unref(dict);
+	g_variant_unref(properties);
+	g_variant_unref(reply);
+
+	return result;
+}
+
+static gpointer authorize_peer(gpointer data)
+{
+	struct peer_auth_params *params = data;
+	GDBusMethodInvocation *invocation = params->invocation;
+	gchar *name = peer_name(params->path);
+	const gchar *display = name ? name : params->path;
+	gchar *pin = NULL;
+
+	if(dialog_ask_peer_authorization(display, params->wps, &pin)) {
+		GVariantBuilder builder;
+		GVariant *ret;
+
+		g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
+		if(params->wps)
+			g_variant_builder_add(&builder, "{sv}", "WPS",
+				g_variant_new_string(pin ? pin : ""));
+		ret = g_variant_new("(a{sv})", &builder);
+		g_dbus_method_invocation_return_value(invocation, ret);
+	} else {
+		g_dbus_method_invocation_return_dbus_error(invocation,
+				"net.connman.Agent.Error.Canceled",
+				"User rejected peer connection");
+	}
+
+	g_free(pin);
+	g_free(name);
+	g_free(params->path);
+	g_free(params);
+	return NULL;
+}
+
+static gboolean peer_fields_have_wps(GVariant *parameters)
+{
+	GVariant *fields;
+	GVariantDict *dict;
+	gboolean has;
+
+	fields = g_variant_get_child_value(parameters, 1);
+	dict = g_variant_dict_new(fields);
+	has = g_variant_dict_contains(dict, "WPS");
+	g_variant_dict_unref(dict);
+	g_variant_unref(fields);
+
+	return has;
+}
+
 static void request_peer_authorization(struct agent *agent,
 				       GDBusMethodInvocation *invocation,
 				       GVariant *parameters)
 {
-	g_dbus_method_invocation_return_dbus_error(invocation,
-	                "net.connman.Agent.Error.Canceled",
-	                "User canceled password dialog");
+	struct peer_auth_params *params = g_malloc(sizeof(*params));
+	const gchar *path;
+	(void)agent;
+
+	g_variant_get_child(parameters, 0, "&o", &path);
+	params->invocation = invocation;
+	params->path = g_strdup(path);
+	params->wps = peer_fields_have_wps(parameters);
+	g_thread_new("peer_authorization", authorize_peer, params);
 }
 
 static void cancel(GDBusMethodInvocation *invocation)

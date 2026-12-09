@@ -29,6 +29,7 @@
 #include "service.h"
 
 struct technology;
+struct peer_row;
 
 struct technology_list_item {
 	struct technology *technology;
@@ -42,7 +43,9 @@ struct technology_list_item {
 struct technology_settings {
 	struct technology *technology;
 	struct service *selected;
+	struct peer_row *selected_peer;
 	GHashTable *properties;
+	GHashTable *peers;
 
 	GDBusProxy *proxy;
 
@@ -88,6 +91,13 @@ gboolean technology_get_property_bool(struct technology *item,
 				      const gchar *key);
 void technology_set_property(struct technology *item, const gchar *key,
                              GVariant *value);
+void technology_p2p_peer_update(struct technology *item, const gchar *path,
+                                GVariant *properties);
+void technology_p2p_peer_remove(struct technology *item, const gchar *path);
+void technology_p2p_peer_property_changed(struct technology *item,
+                                          const gchar *path,
+                                          const gchar *name,
+                                          GVariant *value);
 void technology_free(struct technology *item);
 
 #endif /* _CONNMAN_GTK_TECHNOLOGY_H */

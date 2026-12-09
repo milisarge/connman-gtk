@@ -47,6 +47,8 @@ const gchar *default_page;
 
 gboolean no_icon;
 
+static guint peer_subscription = 0;
+
 /* sort smallest enum value first */
 gint technology_list_sort_cb(GtkListBoxRow *row1, GtkListBoxRow *row2,
                              gpointer user_data)
@@ -312,6 +314,96 @@ static void services_changed(GDBusConnection *connection, GVariant *parameters)
 	g_variant_unref(deleted);
 }
 
+static void peers_changed(GDBusConnection *connection, GVariant *parameters)
+{
+	struct technology *tech = technologies[CONNECTION_TYPE_P2P];
+	GVariant *changed, *removed;
+	GVariantIter *iter;
+	gchar *path;
+	GVariant *value;
+
+	if(!tech)
+		return;
+
+	changed = g_variant_get_child_value(parameters, 0);
+	removed = g_variant_get_child_value(parameters, 1);
+
+	iter = g_variant_iter_new(changed);
+	while(g_variant_iter_loop(iter, "(o@*)", &path, &value))
+		technology_p2p_peer_update(tech, path, value);
+	g_variant_iter_free(iter);
+
+	iter = g_variant_iter_new(removed);
+	while(g_variant_iter_loop(iter, "o", &path))
+		technology_p2p_peer_remove(tech, path);
+	g_variant_iter_free(iter);
+
+	g_variant_unref(changed);
+	g_variant_unref(removed);
+
+	(void)connection;
+}
+
+static void peer_property_changed(GDBusConnection *connection,
+                                  const gchar *sender_name,
+                                  const gchar *object_path,
+                                  const gchar *interface_name,
+                                  const gchar *signal_name,
+                                  GVariant *parameters,
+                                  gpointer user_data)
+{
+	struct technology *tech = technologies[CONNECTION_TYPE_P2P];
+	GVariant *name_v, *value_v, *value;
+	const gchar *name;
+
+	if(!tech)
+		return;
+
+	name_v = g_variant_get_child_value(parameters, 0);
+	value_v = g_variant_get_child_value(parameters, 1);
+	value = g_variant_get_child_value(value_v, 0);
+	name = g_variant_get_string(name_v, NULL);
+
+	technology_p2p_peer_property_changed(tech, object_path, name, value);
+
+	g_variant_unref(value);
+	g_variant_unref(value_v);
+	g_variant_unref(name_v);
+
+	(void)connection;
+	(void)sender_name;
+	(void)interface_name;
+	(void)signal_name;
+	(void)user_data;
+}
+
+static void add_all_peers(GDBusConnection *connection, GVariant *peers_v)
+{
+	struct technology *tech = technologies[CONNECTION_TYPE_P2P];
+	int i;
+	int size = g_variant_n_children(peers_v);
+
+	if(!tech)
+		return;
+
+	for(i = 0; i < size; i++) {
+		GVariant *path_v, *properties, *child;
+		const gchar *path;
+
+		child = g_variant_get_child_value(peers_v, i);
+		path_v = g_variant_get_child_value(child, 0);
+		properties = g_variant_get_child_value(child, 1);
+		path = g_variant_get_string(path_v, NULL);
+		technology_p2p_peer_update(tech, path, properties);
+
+		g_variant_unref(child);
+		g_variant_unref(path_v);
+		g_variant_unref(properties);
+	}
+
+	(void)connection;
+}
+
 static void manager_signal(GDBusProxy *proxy, gchar *sender, gchar *signal,
                            GVariant *parameters, gpointer user_data)
 {
@@ -322,6 +414,8 @@ static void manager_signal(GDBusProxy *proxy, gchar *sender, gchar *signal,
 		remove_technology(parameters);
 	} else if(!strcmp(signal, "ServicesChanged")) {
 		services_changed(connection, parameters);
+	} else if(!strcmp(signal, "PeersChanged")) {
+		peers_changed(connection, parameters);
 	}
 
 	status_update();
@@ -444,6 +538,12 @@ static GDBusProxy *manager_register(GDBusConnection *connection)
 
 	g_signal_connect(proxy, "g-signal", G_CALLBACK(manager_signal), NULL);
 
+	if(!peer_subscription)
+		peer_subscription = g_dbus_connection_signal_subscribe(
+			connection, "net.connman", "net.connman.Peer",
+			"PropertyChanged", NULL, NULL, G_DBUS_SIGNAL_FLAGS_NONE,
+			peer_property_changed, NULL, NULL);
+
 	child = g_variant_get_child_value(data, 0);
 	add_all_technologies(connection, child);
 
@@ -462,6 +562,19 @@ static GDBusProxy *manager_register(GDBusConnection *connection)
 
 	g_variant_unref(data);
 	g_variant_unref(child);
+
+	data = g_dbus_proxy_call_sync(proxy, "GetPeers", NULL,
+	                              G_DBUS_CALL_FLAGS_NONE, -1, NULL, &error);
+	if(error) {
+		g_debug("failed to get peers: %s", error->message);
+		g_error_free(error);
+		error = NULL;
+	} else {
+		child = g_variant_get_child_value(data, 0);
+		add_all_peers(connection, child);
+		g_variant_unref(data);
+		g_variant_unref(child);
+	}
 
 	return proxy;
 
@@ -502,6 +615,10 @@ static void connman_disappeared(GDBusConnection *connection, const gchar *name,
                                 gpointer user_data)
 {
 	int i;
+	if(peer_subscription) {
+		g_dbus_connection_signal_unsubscribe(connection, peer_subscription);
+		peer_subscription = 0;
+	}
 	g_hash_table_foreach_remove(services, is_service, NULL);
 	for(i = CONNECTION_TYPE_ETHERNET; i < CONNECTION_TYPE_COUNT; i++) {
 		if(i == CONNECTION_TYPE_VPN)

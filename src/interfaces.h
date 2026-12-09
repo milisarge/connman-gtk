@@ -41,6 +41,9 @@
         "    <method name=\"GetServices\">" \
         "        <arg name=\"services\" type=\"a(oa{sv})\" direction=\"out\"/>" \
         "    </method>" \
+        "    <method name=\"GetPeers\">" \
+        "        <arg name=\"peers\" type=\"a(oa{sv})\" direction=\"out\"/>" \
+        "    </method>" \
         "    <method name=\"RegisterAgent\">" \
         "        <arg name=\"path\" type=\"o\" direction=\"in\"/>" \
         "    </method>" \
@@ -59,6 +62,10 @@
         "        <arg name=\"path\" type=\"o\"/>" \
         "    </signal>" \
         "    <signal name=\"ServicesChanged\">" \
+        "        <arg name=\"changed\" type=\"a(oa{sv})\"/>" \
+        "        <arg name=\"removed\" type=\"ao\"/>" \
+        "    </signal>" \
+        "    <signal name=\"PeersChanged\">" \
         "        <arg name=\"changed\" type=\"a(oa{sv})\"/>" \
         "        <arg name=\"removed\" type=\"ao\"/>" \
         "    </signal>" \
@@ -109,6 +116,15 @@
         "    <method name=\"ReportError\">" \
         "        <arg name=\"service\" type=\"o\" direction=\"in\"/>" \
         "        <arg name=\"error\" type=\"s\" direction=\"in\"/>" \
+        "    </method>" \
+        "    <method name=\"ReportPeerError\">" \
+        "        <arg name=\"peer\" type=\"o\" direction=\"in\"/>" \
+        "        <arg name=\"error\" type=\"s\" direction=\"in\"/>" \
+        "    </method>" \
+        "    <method name=\"RequestPeerAuthorization\">" \
+        "        <arg name=\"peer\" type=\"o\" direction=\"in\"/>" \
+        "        <arg name=\"fields\" type=\"a{sv}\" direction=\"in\"/>" \
+        "        <arg name=\"values\" type=\"a{sv}\" direction=\"out\"/>" \
         "    </method>" \
         "    <method name=\"RequestBrowser\">" \
         "        <arg name=\"service\" type=\"o\" direction=\"in\"/>" \

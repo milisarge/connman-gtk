@@ -33,6 +33,10 @@ void technology_wireless_init(struct technology *item, GVariant *properties,
                               GDBusProxy *proxy);
 void technology_wireless_tether(struct technology *item);
 
+void technology_p2p_free(struct technology *tech);
+void technology_p2p_init(struct technology *item, GVariant *properties,
+                         GDBusProxy *proxy);
+
 void service_wireless_free(struct service *serv);
 void service_wireless_init(struct service *serv, GDBusProxy *proxy,
                            const gchar *path, GVariant *properties);

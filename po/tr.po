@@ -732,3 +732,39 @@ msgstr "Parola"
 #: src/wireless.c:145
 msgid "_Show passphrase"
 msgstr "_Parola göster"
+
+#: src/dialog.c
+msgid "P2P connection request"
+msgstr "P2P Bağlantı İsteği"
+
+#: src/dialog.c
+msgid "A device wants to connect using Wi-Fi Direct (P2P)."
+msgstr "Bir cihaz Wi-Fi Direct (P2P) ile bağlanmak istiyor."
+
+#: src/dialog.c
+msgid "Enter the WPS PIN to connect to the device."
+msgstr "Cihaza bağlanmak için WPS PIN'ini girin."
+
+#: src/dialog.c
+msgid "WPS PIN (leave empty for push button)"
+msgstr "WPS PIN (push button için boş bırakın)"
+
+#: src/dialog.c
+msgid "P2P network settings"
+msgstr "P2P ağ bilgileri"
+
+#: src/dialog.c
+msgid "Local IP address"
+msgstr "Yerel IP adresi"
+
+#: src/dialog.c
+msgid "Peer IP address"
+msgstr "Karşı IP adresi"
+
+#: src/dialog.c
+msgid "_Close"
+msgstr "_Kapat"
+
+#: src/dialog.c
+msgid "Device"
+msgstr "Cihaz"

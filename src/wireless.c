@@ -83,6 +83,125 @@ void technology_wireless_init(struct technology *tech, GVariant *properties,
 
 }
 
+#define P2P_SCAN_TIMEOUT 60000
+#define P2P_RESCAN_DELAY 1
+#define P2P_IDLE_INTERVAL 5
+
+struct p2p_scan {
+	gint refs;
+	gboolean active;
+	GDBusProxy *proxy;
+	guint timeout_id;
+	struct technology *tech;
+};
+
+static void p2p_scan_unref(struct p2p_scan *scan)
+{
+	if(--scan->refs > 0)
+		return;
+	if(scan->proxy)
+		g_object_unref(scan->proxy);
+	g_free(scan);
+}
+
+static struct p2p_scan *p2p_scan_ref(struct p2p_scan *scan)
+{
+	scan->refs++;
+	return scan;
+}
+
+static void p2p_schedule(struct p2p_scan *scan, guint seconds);
+
+static void p2p_scan_done(GObject *source, GAsyncResult *res,
+                          gpointer user_data)
+{
+	struct p2p_scan *scan = user_data;
+	GError *error = NULL;
+	GVariant *ret;
+
+	ret = g_dbus_proxy_call_finish(G_DBUS_PROXY(source), res, &error);
+	if(error) {
+		g_debug("failed to scan p2p: %s", error->message);
+		g_error_free(error);
+	} else
+		g_variant_unref(ret);
+
+	if(scan->active && scan->tech)
+		p2p_schedule(scan, P2P_RESCAN_DELAY);
+
+	p2p_scan_unref(scan);
+}
+
+static void p2p_scan_issue(struct p2p_scan *scan)
+{
+	if(!scan->active || !scan->tech)
+		return;
+
+	if(!technology_get_property_bool(scan->tech, "Powered") ||
+	   technology_get_property_bool(scan->tech, "Connected")) {
+		p2p_schedule(scan, P2P_IDLE_INTERVAL);
+		return;
+	}
+
+	p2p_scan_ref(scan);
+	g_dbus_proxy_call(scan->proxy, "Scan", NULL,
+			  G_DBUS_CALL_FLAGS_NONE, P2P_SCAN_TIMEOUT,
+			  NULL, p2p_scan_done, scan);
+}
+
+static gboolean p2p_scan_tick(gpointer user_data)
+{
+	struct p2p_scan *scan = user_data;
+
+	scan->timeout_id = 0;
+
+	if(scan->active && scan->tech)
+		p2p_scan_issue(scan);
+
+	return G_SOURCE_REMOVE;
+}
+
+static void p2p_schedule(struct p2p_scan *scan, guint seconds)
+{
+	if(!scan->active || scan->timeout_id)
+		return;
+
+	scan->timeout_id = g_timeout_add_seconds_full(G_PRIORITY_DEFAULT,
+	                                              seconds,
+	                                              p2p_scan_tick,
+	                                              p2p_scan_ref(scan),
+	                                              (GDestroyNotify)p2p_scan_unref);
+}
+
+void technology_p2p_free(struct technology *tech)
+{
+	struct p2p_scan *scan = tech->data;
+
+	if(!scan)
+		return;
+
+	scan->active = FALSE;
+	scan->tech = NULL;
+	tech->data = NULL;
+	p2p_scan_unref(scan);
+}
+
+void technology_p2p_init(struct technology *tech, GVariant *properties,
+                         GDBusProxy *proxy)
+{
+	struct p2p_scan *scan = g_malloc0(sizeof(*scan));
+
+	(void)properties;
+
+	scan->refs = 1;
+	scan->active = TRUE;
+	scan->tech = tech;
+	scan->proxy = g_object_ref(proxy);
+	tech->data = scan;
+
+	p2p_scan_issue(scan);
+}
+
 void service_wireless_free(struct service *tech)
 {
 	g_free(tech->data);

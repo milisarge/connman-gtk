@@ -251,6 +251,189 @@ gboolean dialog_ask_tokens(const gchar *title, GPtrArray *elements)
 	return !!params.value;
 }
 
+struct peer_auth_params {
+	const gchar *peer_name;
+	gboolean wps;
+	gchar *wps_pin;
+	GCond *cond;
+	GMutex *mutex;
+	gboolean returned;
+	gboolean accepted;
+};
+
+static gboolean ask_peer_authorization_sync(gpointer data)
+{
+	struct peer_auth_params *params = data;
+	GtkWindow *parent = NULL;
+	GtkWidget *window, *entry = NULL, *content;
+	const gchar *text;
+	int flags = GTK_DIALOG_DESTROY_WITH_PARENT | GTK_DIALOG_MODAL;
+
+	if(main_window && gtk_widget_get_visible(main_window))
+		parent = GTK_WINDOW(main_window);
+
+	if(params->wps)
+		text = _("Enter the WPS PIN to connect to the device.");
+	else
+		text = _("A device wants to connect using Wi-Fi Direct (P2P).");
+
+	window = gtk_message_dialog_new(parent, flags,
+					GTK_MESSAGE_QUESTION, GTK_BUTTONS_NONE,
+					"%s", text);
+	gtk_window_set_title(GTK_WINDOW(window), _("P2P connection request"));
+	gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(window),
+						 "%s: %s", _("Device"),
+						 params->peer_name);
+
+	if(params->wps) {
+		entry = gtk_entry_new();
+		gtk_entry_set_placeholder_text(GTK_ENTRY(entry),
+			_("WPS PIN (leave empty for push button)"));
+		gtk_entry_set_activates_default(GTK_ENTRY(entry), TRUE);
+		gtk_entry_set_max_length(GTK_ENTRY(entry), 8);
+		gtk_entry_set_input_purpose(GTK_ENTRY(entry),
+		                            GTK_INPUT_PURPOSE_DIGITS);
+		gtk_widget_set_margin_start(entry, MARGIN_LARGE);
+		gtk_widget_set_margin_end(entry, MARGIN_LARGE);
+		gtk_widget_set_margin_bottom(entry, MARGIN_LARGE);
+		content = gtk_dialog_get_content_area(GTK_DIALOG(window));
+		gtk_container_add(GTK_CONTAINER(content), entry);
+	}
+
+	gtk_dialog_add_buttons(GTK_DIALOG(window),
+			       _("_Cancel"), GTK_RESPONSE_CANCEL,
+			       _("_OK"), GTK_RESPONSE_ACCEPT,
+			       NULL);
+	gtk_dialog_set_default_response(GTK_DIALOG(window),
+					GTK_RESPONSE_ACCEPT);
+	gtk_widget_show_all(window);
+
+	params->accepted = gtk_dialog_run(GTK_DIALOG(window)) ==
+			   GTK_RESPONSE_ACCEPT;
+	if(params->accepted && entry)
+		params->wps_pin = g_strdup(gtk_entry_get_text(GTK_ENTRY(entry)));
+	gtk_widget_destroy(window);
+
+	g_mutex_lock(params->mutex);
+	params->returned = TRUE;
+	g_cond_signal(params->cond);
+	g_mutex_unlock(params->mutex);
+
+	return FALSE;
+}
+
+gboolean dialog_ask_peer_authorization(const gchar *peer_name, gboolean wps,
+				       gchar **wps_pin)
+{
+	struct peer_auth_params params = {};
+	GMutex mutex;
+	GCond cond;
+
+	params.peer_name = peer_name;
+	params.wps = wps;
+	params.wps_pin = NULL;
+	params.mutex = &mutex;
+	params.cond = &cond;
+	g_mutex_init(&mutex);
+	g_cond_init(&cond);
+	g_main_context_invoke(NULL, (GSourceFunc)ask_peer_authorization_sync,
+			      &params);
+	g_mutex_lock(&mutex);
+	while(!params.returned)
+		g_cond_wait(&cond, &mutex);
+	g_mutex_unlock(&mutex);
+	g_mutex_clear(&mutex);
+	g_cond_clear(&cond);
+
+	if(wps_pin) {
+		*wps_pin = params.wps_pin;
+	} else {
+		g_free(params.wps_pin);
+	}
+
+	return params.accepted;
+}
+
+struct peer_info_params {
+	gchar *name;
+	gchar *state;
+	gchar *local;
+	gchar *remote;
+};
+
+static void add_peer_info_row(GtkGrid *grid, int row, const gchar *label,
+                              const gchar *value)
+{
+	GtkWidget *key, *val;
+
+	key = gtk_label_new(label);
+	val = gtk_label_new(value ? value : "-");
+	gtk_label_set_selectable(GTK_LABEL(val), TRUE);
+	gtk_widget_set_halign(key, GTK_ALIGN_START);
+	gtk_widget_set_halign(val, GTK_ALIGN_START);
+	gtk_widget_set_hexpand(val, TRUE);
+
+	gtk_grid_attach(grid, key, 0, row, 1, 1);
+	gtk_grid_attach(grid, val, 1, row, 1, 1);
+}
+
+static gboolean show_peer_info_sync(gpointer data)
+{
+	struct peer_info_params *params = data;
+	GtkWindow *parent = NULL;
+	GtkWidget *window, *grid, *content;
+
+	if(main_window && gtk_widget_get_visible(main_window))
+		parent = GTK_WINDOW(main_window);
+
+	window = gtk_dialog_new_with_buttons(_("P2P network settings"),
+	                                     parent,
+	                                     GTK_DIALOG_DESTROY_WITH_PARENT |
+	                                     GTK_DIALOG_MODAL,
+	                                     _("_Close"), GTK_RESPONSE_CLOSE,
+	                                     NULL);
+	gtk_window_set_resizable(GTK_WINDOW(window), FALSE);
+
+	grid = gtk_grid_new();
+	gtk_grid_set_row_spacing(GTK_GRID(grid), 6);
+	gtk_grid_set_column_spacing(GTK_GRID(grid), 18);
+	style_set_margin(grid, MARGIN_LARGE);
+
+	add_peer_info_row(GTK_GRID(grid), 0, _("Device"), params->name);
+	add_peer_info_row(GTK_GRID(grid), 1, _("State"), params->state);
+	add_peer_info_row(GTK_GRID(grid), 2, _("Local IP address"),
+	                  params->local);
+	add_peer_info_row(GTK_GRID(grid), 3, _("Peer IP address"),
+	                  params->remote);
+
+	content = gtk_dialog_get_content_area(GTK_DIALOG(window));
+	gtk_container_add(GTK_CONTAINER(content), grid);
+	gtk_widget_show_all(window);
+	gtk_dialog_run(GTK_DIALOG(window));
+	gtk_widget_destroy(window);
+
+	g_free(params->name);
+	g_free(params->state);
+	g_free(params->local);
+	g_free(params->remote);
+	g_free(params);
+
+	return FALSE;
+}
+
+void dialog_show_peer_info(const gchar *name, const gchar *state,
+                           const gchar *local, const gchar *remote)
+{
+	struct peer_info_params *params = g_malloc(sizeof(*params));
+
+	params->name = g_strdup(name);
+	params->state = g_strdup(state);
+	params->local = g_strdup(local);
+	params->remote = g_strdup(remote);
+
+	g_main_context_invoke(NULL, show_peer_info_sync, params);
+}
+
 void free_token_element(struct token_element *elem)
 {
 	g_free(elem->name);
